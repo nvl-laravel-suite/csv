@@ -5,6 +5,8 @@ All notable changes to `nvl/csv` are documented here.
 
 ## [Unreleased]
 
+## [7.4.2] - 2026-12-07
+
 ### Fixed
 
 - `CsvImporter` commits seen unique-field values only after row callbacks, handlers, and row savepoints succeed (and rolls them back when a synchronous `batch()` callback fails), so a subsequent corrected duplicate row is no longer silently skipped.
@@ -14,6 +16,12 @@ All notable changes to `nvl/csv` are documented here.
 - `CsvAnalyzer::quickAnalyze()` returns the single-character delimiter (`','`, `';'`, `"\t"`, `'|'`, `':'`) so callers can pass it directly to `CsvImporter`, `CsvExporter`, `CSVAsyncProcessor`, or `CSVConfiguration`.
 - `CSVAsyncProcessor::getBatchStatus()` and `cancelBatch()` verify that the target batch was created by `nvl/csv` (`nvl_csv` option metadata and matching batch name), returning `['status' => 'not_found']` / `false` for unrelated Laravel Bus batches without cancelling them.
 - `ProcessCSVChunkJob` checks batch cancellation once per chunk instead of querying `job_batches` on every row.
+
+<!-- NVL GENERATED CHANGES START -->
+### Changed
+
+- Wave 4 correctness, security, and skill fixes across 8 packages
+<!-- NVL GENERATED CHANGES END -->
 
 ## [7.4.1] - 2026-11-17
 
