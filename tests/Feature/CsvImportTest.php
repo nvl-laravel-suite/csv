@@ -8,6 +8,7 @@ use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Nvl\Csv\Contracts\CSVRowHandler;
 use Nvl\Csv\Enums\CSVDuplicateStrategyEnum;
 use Nvl\Csv\Enums\CSVEncodingEnum;
 use Nvl\Csv\Enums\CSVErrorLevelEnum;
@@ -348,7 +349,7 @@ it('applies error thresholds to batch callback failures', function (): void {
         ->and($result['failed_rows'])->toBe(1);
 });
 
-it('applies skip, error, and pass-through duplicate strategies', function (): void {
+it('applies skip and error duplicate strategies and rejects unsupported strategies', function (): void {
     $path = $this->temporaryCsv("email,name\na@example.com,A\na@example.com,B\n");
 
     $skipped = CsvImporter::make()
@@ -371,13 +372,12 @@ it('applies skip, error, and pass-through duplicate strategies', function (): vo
         CSVDuplicateStrategyEnum::INCREMENT,
         CSVDuplicateStrategyEnum::ARCHIVE,
     ] as $strategy) {
-        $result = CsvImporter::make()
-            ->fromFile($path)
-            ->detectDuplicates('email')
-            ->withDuplicateStrategy($strategy)
-            ->run();
-
-        expect($result['successful_rows'])->toBe(2);
+        expect(fn () => CsvImporter::make()->withDuplicateStrategy($strategy))
+            ->toThrow(CSVConfigurationException::class, 'not supported')
+            ->and(fn () => CsvImporter::make()->withOptions(['duplicate_strategy' => $strategy]))
+            ->toThrow(CSVConfigurationException::class, 'not supported')
+            ->and(fn () => CsvImporter::make()->withOptions(['duplicate_strategy' => $strategy->value]))
+            ->toThrow(CSVConfigurationException::class, 'not supported');
     }
 
     expect($skipped['successful_rows'])->toBe(1)
@@ -386,6 +386,92 @@ it('applies skip, error, and pass-through duplicate strategies', function (): vo
         ->and($errored['failed_rows'])->toBe(1)
         ->and($errored['errors'][0])->toContain('Duplicate value');
 });
+
+it('processes a corrected duplicate row when an earlier row fails in the handler or row callback', function (): void {
+    $path = $this->temporaryCsv("email,status\nada@example.test,bad\nada@example.test,good\nada@example.test,duplicate\n");
+    $accepted = [];
+
+    $handler = new class($accepted) implements CSVRowHandler
+    {
+        /** @param list<array<string, mixed>> $accepted */
+        public function __construct(private array &$accepted) {}
+
+        public function process(array $row, int $rowNumber): void
+        {
+            if ($row['status'] === 'bad') {
+                throw new RuntimeException('row rejected by handler');
+            }
+
+            $this->accepted[] = $row;
+        }
+    };
+
+    $result = CsvImporter::make()->import($path, [
+        'unique_fields' => ['email'],
+        'duplicate_strategy' => 'skip',
+        'transaction' => false,
+    ], $handler);
+
+    expect($result['failed_rows'])->toBe(1)
+        ->and($result['successful_rows'])->toBe(1)
+        ->and($result['skipped_rows'])->toBe(1)
+        ->and($accepted)->toBe([
+            ['email' => 'ada@example.test', 'status' => 'good'],
+        ]);
+
+    $streamed = iterator_to_array(
+        CsvImporter::make()
+            ->fromFile($path)
+            ->detectDuplicates('email')
+            ->withDuplicateStrategy(CSVDuplicateStrategyEnum::SKIP)
+            ->processRow(function (array $row): array {
+                if ($row['status'] === 'bad') {
+                    throw new RuntimeException('row rejected in stream');
+                }
+
+                return $row;
+            })
+            ->stream(),
+    );
+
+    expect($streamed)->toBe([
+        2 => ['email' => 'ada@example.test', 'status' => 'good'],
+    ]);
+});
+
+it('releases unique values from a failed batch so a corrected duplicate row can succeed later', function (): void {
+    $path = $this->temporaryCsv("email,name\nada@example.test,Bad\nada@example.test,InBatchDup\nbob@example.test,Bob\nada@example.test,Corrected\n");
+    $committedBatches = [];
+
+    $result = CsvImporter::make()
+        ->fromFile($path)
+        ->detectDuplicates('email')
+        ->withDuplicateStrategy(CSVDuplicateStrategyEnum::SKIP)
+        ->batch(2, function (array $rows, int $batchNumber) use (&$committedBatches): void {
+            if ($batchNumber === 1) {
+                throw new RuntimeException('first batch rolled back');
+            }
+
+            $committedBatches[$batchNumber] = $rows;
+        });
+
+    expect($result['failed_rows'])->toBe(2)
+        ->and($result['skipped_rows'])->toBe(1)
+        ->and($result['successful_rows'])->toBe(1)
+        ->and($committedBatches)->toBe([
+            2 => [
+                ['email' => 'ada@example.test', 'name' => 'Corrected'],
+            ],
+        ]);
+});
+
+it('rejects unused processing_mode and chunk_size import options', function (array $options): void {
+    expect(fn () => CsvImporter::make()->withOptions($options))
+        ->toThrow(CSVConfigurationException::class, 'Unknown CSV import option.');
+})->with([
+    'processing_mode' => [['processing_mode' => 'stream']],
+    'chunk_size' => [['chunk_size' => 100]],
+]);
 
 it('does not reserve unique values from rows rejected by another unique field', function (): void {
     $path = $this->temporaryCsv("id,email\n1,first@example.com\n2,first@example.com\n2,second@example.com\n");

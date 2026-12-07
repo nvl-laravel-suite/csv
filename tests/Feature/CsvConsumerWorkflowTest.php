@@ -22,9 +22,6 @@ it('supports a consumer analyze import export workflow through public APIs', fun
         'delimiter' => $sourceAnalysis['detected_delimiter'],
         'encoding' => $sourceAnalysis['detected_encoding'],
         'hasHeaders' => $sourceAnalysis['headers'] !== [],
-        'chunkSize' => $sourceAnalysis['requires_chunking']
-            ? $sourceAnalysis['recommended_chunk_size']
-            : null,
         'skipEmptyRows' => $sourceAnalysis['empty_row_count'] > 0,
         'strictMode' => false,
     ]);

@@ -5,6 +5,16 @@ All notable changes to `nvl/csv` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `CsvImporter` commits seen unique-field values only after row callbacks, handlers, and row savepoints succeed (and rolls them back when a synchronous `batch()` callback fails), so a subsequent corrected duplicate row is no longer silently skipped.
+- `CsvImporter::withDuplicateStrategy()`, `CsvImporter::withOptions()`, and `CSVAsyncProcessor::withOptions()` reject duplicate strategies other than `skip` and `error` with `CSVConfigurationException` instead of silently ignoring them.
+- `CsvExporter` preserves leading and trailing whitespace in exported string cells instead of trimming them under the default `CSVConfiguration`.
+- Removed unused `processing_mode` and `chunk_size` options from `CsvImporter::withOptions()` and `CSVAsyncProcessor::withOptions()` so they fail explicitly as unknown options instead of being silently ignored.
+- `CsvAnalyzer::quickAnalyze()` returns the single-character delimiter (`','`, `';'`, `"\t"`, `'|'`, `':'`) so callers can pass it directly to `CsvImporter`, `CsvExporter`, `CSVAsyncProcessor`, or `CSVConfiguration`.
+- `CSVAsyncProcessor::getBatchStatus()` and `cancelBatch()` verify that the target batch was created by `nvl/csv` (`nvl_csv` option metadata and matching batch name), returning `['status' => 'not_found']` / `false` for unrelated Laravel Bus batches without cancelling them.
+- `ProcessCSVChunkJob` checks batch cancellation once per chunk instead of querying `job_batches` on every row.
+
 ## [7.4.1] - 2026-11-17
 
 ### Fixed

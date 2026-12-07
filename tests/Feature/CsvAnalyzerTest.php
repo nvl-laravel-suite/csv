@@ -8,6 +8,9 @@ use Nvl\Csv\Enums\CSVEncodingEnum;
 use Nvl\Csv\Exceptions\CSVFileNotFoundException;
 use Nvl\Csv\Exceptions\CSVParseException;
 use Nvl\Csv\Services\CsvAnalyzer;
+use Nvl\Csv\Services\CsvExporter;
+use Nvl\Csv\Services\CsvImporter;
+use Nvl\Csv\ValueObjects\CSVConfiguration;
 
 it('rejects invalid local analysis sources before reading without disclosing paths', function (string $method, string $source): void {
     $path = $source === 'directory' ? sys_get_temp_dir() : $this->temporaryCsv("name\nAda\n");
@@ -227,3 +230,35 @@ it('rejects analysis of a source whose final quoted field is never closed', func
     expect(fn () => (new CsvAnalyzer)->analyze($path))
         ->toThrow(CSVParseException::class, 'unterminated quoted field');
 });
+
+it('returns a reusable delimiter character from quickAnalyze', function (CSVDelimiterEnum $expectedDelimiter): void {
+    $char = $expectedDelimiter->getCharacter();
+    $path = $this->temporaryCsv("id{$char}name\n1{$char}Ada\n2{$char}Bob\n");
+
+    $quick = (new CsvAnalyzer)->quickAnalyze($path);
+
+    expect($quick['delimiter'])->toBe($char)
+        ->and(CSVDelimiterEnum::fromCharacter($quick['delimiter']))->toBe($expectedDelimiter)
+        ->and((new CSVConfiguration(delimiter: $quick['delimiter']))->delimiter)->toBe($char);
+
+    $imported = iterator_to_array(
+        CsvImporter::make()
+            ->fromFile($path)
+            ->withOptions(['delimiter' => $quick['delimiter'], 'encoding' => $quick['encoding']])
+            ->stream(),
+        false,
+    );
+
+    expect($imported)->toBe([
+        ['id' => '1', 'name' => 'Ada'],
+        ['id' => '2', 'name' => 'Bob'],
+    ]);
+
+    $exported = CsvExporter::make()->export($imported, [
+        'delimiter' => $quick['delimiter'],
+        'headings' => ['id', 'name'],
+        'fields' => ['id', 'name'],
+    ]);
+
+    expect($exported)->toBe("id{$char}name\n1{$char}Ada\n2{$char}Bob\n");
+})->with(CSVDelimiterEnum::cases());

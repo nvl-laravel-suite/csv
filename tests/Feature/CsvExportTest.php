@@ -402,3 +402,46 @@ it('checks the byte budget before materializing a native string export', functio
         'headings' => ['value'], 'memory_limit' => $budget,
     ]))->toThrow(CSVMemoryException::class);
 });
+
+it('preserves leading and trailing whitespace in exported string cells', function (): void {
+    $rows = [[
+        'padded' => '  padded value  ',
+        'tabs' => "\tindented\t",
+        'formula_with_space' => ' =SUM(1,2)',
+    ]];
+    $options = [
+        'headings' => ['padded', 'tabs', 'formula_with_space'],
+        'fields' => ['padded', 'tabs', 'formula_with_space'],
+    ];
+
+    $exported = CsvExporter::make()->export($rows, $options);
+
+    $stream = fopen('php://temp', 'r+');
+    fwrite($stream, $exported);
+    rewind($stream);
+
+    try {
+        expect(fgetcsv($stream, 0, ',', '"', ''))->toBe(['padded', 'tabs', 'formula_with_space'])
+            ->and(fgetcsv($stream, 0, ',', '"', ''))->toBe(['  padded value  ', "\tindented\t", "' =SUM(1,2)"]);
+    } finally {
+        fclose($stream);
+    }
+
+    $destination = fopen('php://temp', 'w+b');
+    try {
+        CsvExporter::make()->writeToResource($destination, $rows, $options);
+        rewind($destination);
+        expect(stream_get_contents($destination))->toBe($exported);
+    } finally {
+        fclose($destination);
+    }
+
+    CsvExporter::make()
+        ->disk('csv-exports')
+        ->filename('whitespace.csv')
+        ->headings($options['headings'])
+        ->fields($options['fields'])
+        ->fromArray($rows);
+
+    expect(Storage::disk('csv-exports')->get('exports/whitespace.csv'))->toBe($exported);
+});

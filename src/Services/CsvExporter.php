@@ -846,10 +846,6 @@ final class CsvExporter
                 $value = Arr::get($row, $field);
             }
 
-            if ($this->configuration->trimValues && is_string($value)) {
-                $value = trim($value);
-            }
-
             $csvRow[] = $this->sanitizeValue($value);
         }
 

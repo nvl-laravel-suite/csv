@@ -20,7 +20,6 @@ use Nvl\Csv\Enums\CSVDelimiterEnum;
 use Nvl\Csv\Enums\CSVDuplicateStrategyEnum;
 use Nvl\Csv\Enums\CSVEncodingEnum;
 use Nvl\Csv\Enums\CSVErrorLevelEnum;
-use Nvl\Csv\Enums\CSVProcessingModeEnum;
 use Nvl\Csv\Enums\CSVTypeEnum;
 use Nvl\Csv\Exceptions\CSVConfigurationException;
 use Nvl\Csv\Exceptions\CSVFileNotFoundException;
@@ -126,6 +125,9 @@ final class CsvImporter
     /** @var array<string, array<string, list<mixed>>> */
     private array $uniqueIndexes = [];
 
+    /** @var array<string, array{0: string, 1: mixed}> */
+    private array $pendingUniqueValues = [];
+
     /**
      * Create a new CSV import service instance.
      *
@@ -216,7 +218,7 @@ final class CsvImporter
     /** @param array<string,mixed> $options */
     public function withOptions(array $options): self
     {
-        $allowed = ['file_path', 'delimiter', 'enclosure', 'escape', 'processing_mode', 'chunk_size', 'skip_rows', 'limit_rows', 'has_headers', 'column_mapping', 'column_types', 'skip_empty_rows', 'trim_values', 'validate_data', 'strict_mode', 'encoding', 'memory_limit', 'unique_fields', 'duplicate_strategy', 'metadata', 'transaction', 'connection', 'field_mappings'];
+        $allowed = ['file_path', 'delimiter', 'enclosure', 'escape', 'skip_rows', 'limit_rows', 'has_headers', 'column_mapping', 'column_types', 'skip_empty_rows', 'trim_values', 'validate_data', 'strict_mode', 'encoding', 'memory_limit', 'unique_fields', 'duplicate_strategy', 'metadata', 'transaction', 'connection', 'field_mappings'];
         if (array_diff(array_keys($options), $allowed) !== []) {
             throw new CSVConfigurationException('Unknown CSV import option.');
         }
@@ -226,13 +228,6 @@ final class CsvImporter
         }
         if (! is_string($delimiter)) {
             throw new CSVConfigurationException('CSV delimiter must be a character or delimiter enum.');
-        }
-        $processingMode = $options['processing_mode'] ?? $this->configuration->processingMode;
-        if (is_string($processingMode)) {
-            $processingMode = CSVProcessingModeEnum::tryFrom($processingMode);
-        }
-        if (! $processingMode instanceof CSVProcessingModeEnum) {
-            throw new CSVConfigurationException('CSV processing mode is invalid.');
         }
         $encoding = $options['encoding'] ?? null;
         if (is_string($encoding)) {
@@ -249,6 +244,9 @@ final class CsvImporter
         }
         if ($duplicateStrategy !== null && ! $duplicateStrategy instanceof CSVDuplicateStrategyEnum) {
             throw new CSVConfigurationException('CSV duplicate strategy is invalid.');
+        }
+        if ($duplicateStrategy !== null) {
+            self::assertSupportedDuplicateStrategy($duplicateStrategy);
         }
         $uniqueFields = self::arrayOption($options, 'unique_fields');
         $fieldMappings = self::arrayOption($options, 'field_mappings');
@@ -271,8 +269,8 @@ final class CsvImporter
             includeBOM: $this->configuration->includeBOM,
             includeHeaders: self::boolOption($options, 'has_headers', $this->configuration->includeHeaders),
             includeIndex: $this->configuration->includeIndex,
-            chunkSize: self::intOption($options, 'chunk_size', $this->configuration->chunkSize),
-            processingMode: $processingMode,
+            chunkSize: $this->configuration->chunkSize,
+            processingMode: $this->configuration->processingMode,
             exportFormat: $this->configuration->exportFormat,
             encoding: $encoding !== null ? $encoding->value : $this->configuration->encoding,
             memoryLimit: self::intOption($options, 'memory_limit', $this->configuration->memoryLimit),
@@ -281,7 +279,7 @@ final class CsvImporter
             trimValues: self::boolOption($options, 'trim_values', $this->configuration->trimValues),
         );
         if ($duplicateStrategy !== null) {
-            $this->duplicateStrategy = $duplicateStrategy;
+            $this->withDuplicateStrategy($duplicateStrategy);
         }
         foreach ($uniqueFields as $field) {
             if (! is_string($field)) {
@@ -539,16 +537,32 @@ final class CsvImporter
      * Set the strategy for handling duplicate values.
      *
      * Determines how to handle duplicate values when uniqueness constraints
-     * are enabled on fields. Options include skip, overwrite, or error.
+     * are enabled on fields. Only 'skip' and 'error' are enforced during import;
+     * unsupported strategies fail with CSVConfigurationException.
      *
      * @param  CSVDuplicateStrategyEnum  $strategy  Duplicate handling strategy
      * @return self Returns this instance for method chaining
      */
     public function withDuplicateStrategy(CSVDuplicateStrategyEnum $strategy): self
     {
+        self::assertSupportedDuplicateStrategy($strategy);
         $this->duplicateStrategy = $strategy;
 
         return $this;
+    }
+
+    /**
+     * Reject duplicate strategies that require host-owned persistence semantics.
+     *
+     * @throws CSVConfigurationException
+     */
+    private static function assertSupportedDuplicateStrategy(CSVDuplicateStrategyEnum $strategy): void
+    {
+        if ($strategy !== CSVDuplicateStrategyEnum::SKIP && $strategy !== CSVDuplicateStrategyEnum::ERROR) {
+            throw new CSVConfigurationException(
+                "CSV duplicate strategy [{$strategy->value}] is not supported; only 'skip' and 'error' are enforced during import.",
+            );
+        }
     }
 
     /**
@@ -765,6 +779,7 @@ final class CsvImporter
 
                         continue;
                     }
+                    $this->commitPendingUniqueValues();
                     $this->successfulRows++;
                     yield $this->currentRow => $processedRow;
                 } catch (Exception $e) {
@@ -811,6 +826,8 @@ final class CsvImporter
             $processedRows = 0;
 
             $batch = [];
+            /** @var list<array<string, array{0: string, 1: mixed}>> $batchUniqueValues */
+            $batchUniqueValues = [];
             $batchNumber = 0;
 
             while (($limitRows === null || $processedRows < $limitRows) && ($row = $this->readNextRow()) !== false) {
@@ -838,18 +855,21 @@ final class CsvImporter
 
                     continue;
                 }
+                $batchUniqueValues[] = $this->commitPendingUniqueValues();
                 $batch[] = $processedRow;
 
                 if (count($batch) >= $batchSize) {
                     $completeBatch = $batch;
+                    $completeBatchUniqueValues = $batchUniqueValues;
                     $batch = [];
-                    $this->processBatch($completeBatch, $batchProcessor, ++$batchNumber);
+                    $batchUniqueValues = [];
+                    $this->processBatch($completeBatch, $batchProcessor, ++$batchNumber, $completeBatchUniqueValues);
                 }
             }
 
             // Process remaining batch
             if (! empty($batch)) {
-                $this->processBatch($batch, $batchProcessor, ++$batchNumber);
+                $this->processBatch($batch, $batchProcessor, ++$batchNumber, $batchUniqueValues);
             }
 
             return $this->createResult();
@@ -1162,6 +1182,7 @@ final class CsvImporter
      */
     private function processRowData(array $row): ?array
     {
+        $this->pendingUniqueValues = [];
         /** @var array<string, mixed> $processedData */
         $processedData = [];
 
@@ -1216,20 +1237,12 @@ final class CsvImporter
                     return null;
                 }
 
-                if ($this->duplicateStrategy === CSVDuplicateStrategyEnum::ERROR) {
-                    throw new CSVValidationException(
-                        "Duplicate value for field '{$csvField}': ".$this->describeValue($value)
-                    );
-                }
-
-                continue;
+                throw new CSVValidationException(
+                    "Duplicate value for field '{$csvField}': ".$this->describeValue($value)
+                );
             }
 
             $uniqueValues[$csvField] = [$indexKey, $value];
-        }
-
-        foreach ($uniqueValues as $csvField => [$indexKey, $value]) {
-            $this->uniqueIndexes[$csvField][$indexKey][] = $value;
         }
 
         // Apply custom row processor if set
@@ -1242,6 +1255,8 @@ final class CsvImporter
         }
 
         $this->activeHandler?->process($processedData, $this->currentRow);
+
+        $this->pendingUniqueValues = $uniqueValues;
 
         return $processedData;
     }
@@ -1256,11 +1271,12 @@ final class CsvImporter
      * @param  array<array<string, mixed>>  $batch  Array of processed row data
      * @param  Closure  $batchProcessor  Callback function to process the batch
      * @param  int  $batchNumber  Sequential batch number for tracking
+     * @param  list<array<string, array{0: string, 1: mixed}>>  $batchUniqueValues  Unique values committed for this batch
      *
      * @throws Error If PHP encounters a fatal error during batch processing
      * @throws Exception If the batch processor throws an exception
      */
-    private function processBatch(array $batch, Closure $batchProcessor, int $batchNumber): void
+    private function processBatch(array $batch, Closure $batchProcessor, int $batchNumber, array $batchUniqueValues = []): void
     {
         try {
             if ($this->useTransaction) {
@@ -1276,6 +1292,7 @@ final class CsvImporter
 
             $this->successfulRows += count($batch);
         } catch (Exception $e) {
+            $this->rollbackUniqueValues($batchUniqueValues);
             $this->failedRows += count($batch);
             $this->recordError([
                 'level' => CSVErrorLevelEnum::ERROR,
@@ -1441,6 +1458,7 @@ final class CsvImporter
                     continue;
                 }
 
+                $this->commitPendingUniqueValues();
                 $this->successfulRows++;
             } catch (DeadlockException $exception) {
                 // Laravel's nested transaction wrapper drops string SQLSTATE codes used for retries.
@@ -1592,12 +1610,59 @@ final class CsvImporter
         $this->diagnosticsTruncated = false;
         $this->headers = [];
         $this->pendingRow = null;
+        $this->pendingUniqueValues = [];
 
         foreach (array_keys($this->uniqueIndexes) as $field) {
             $this->uniqueIndexes[$field] = [];
         }
 
         $this->progress = ['status' => 'pending', 'processed_rows' => 0];
+    }
+
+    /**
+     * Commit pending unique index values for a row that completed without error.
+     *
+     * @return array<string, array{0: string, 1: mixed}>
+     */
+    private function commitPendingUniqueValues(): array
+    {
+        $committed = $this->pendingUniqueValues;
+        $this->pendingUniqueValues = [];
+
+        foreach ($committed as $csvField => [$indexKey, $value]) {
+            $this->uniqueIndexes[$csvField][$indexKey][] = $value;
+        }
+
+        return $committed;
+    }
+
+    /**
+     * Release unique index entries committed for a batch that rolled back.
+     *
+     * @param  list<array<string, array{0: string, 1: mixed}>>  $batchUniqueValues
+     */
+    private function rollbackUniqueValues(array $batchUniqueValues): void
+    {
+        foreach ($batchUniqueValues as $rowValues) {
+            foreach ($rowValues as $csvField => [$indexKey, $value]) {
+                $bucket = $this->uniqueIndexes[$csvField][$indexKey] ?? null;
+                if ($bucket === null) {
+                    continue;
+                }
+
+                $position = array_search($value, $bucket, true);
+                if ($position === false) {
+                    continue;
+                }
+
+                array_splice($bucket, $position, 1);
+                if ($bucket === []) {
+                    unset($this->uniqueIndexes[$csvField][$indexKey]);
+                } else {
+                    $this->uniqueIndexes[$csvField][$indexKey] = $bucket;
+                }
+            }
+        }
     }
 
     /** Bucket scalar values without serializing objects or changing strict compound comparisons. */

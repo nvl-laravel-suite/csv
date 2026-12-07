@@ -205,7 +205,7 @@ final class CsvAnalyzer
             return [
                 'file_size' => $this->fileSize,
                 'encoding' => $this->encoding->value,
-                'delimiter' => $this->delimiter->value,
+                'delimiter' => $this->delimiter->getCharacter(),
                 'has_bom' => $this->hasBom,
                 'line_ending' => $this->lineEnding,
                 'column_count' => count($this->headers),

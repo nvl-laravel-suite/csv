@@ -16,7 +16,7 @@ Drain or cancel old CSV jobs and staged manifests before deploying the native wo
 
 Move the body of a former `processRow()` closure into the registered handler's `process(array $row, int $rowNumber)` method. Use the batch ID from `processAsync()` with `getBatchStatus()` for progress and correlate Laravel's `BatchFinished` event for completion. Keep local callback workflows on `CsvImporter`.
 
-For queued options, pass enum instances or their exact backed strings for `encoding`, `processing_mode`, and `duplicate_strategy`. The manifest stores the backed strings. `CSVDelimiterEnum` normalizes to its delimiter character; `column_types` enum values normalize to backed strings. Other objects remain unsupported. Invalid enum strings fail before staging.
+For queued options, pass enum instances or their exact backed strings for `encoding` and `duplicate_strategy` (only `skip` and `error` are supported). The manifest stores the backed strings. `CSVDelimiterEnum` normalizes to its delimiter character; `column_types` enum values normalize to backed strings. `processing_mode` and `chunk_size` are not import options (use `withChunkSize()` on `CSVAsyncProcessor`). Other objects remain unsupported. Invalid enum strings fail before staging.
 
 Configure a shared private work disk, Laravel's queue batch repository, and workers with `retry_after` above the 360 second chunk lock lease (the job timeout is 300 seconds). Native Ownership captures and re-admits worker context; the retired `TenantContext`, `TenantRunner`, and legacy work-store fallback are removed. A null owner context is never an authority grant. The optional `nvl/ownership` integration must be configured explicitly. `CSVWorkReference` now carries a native Ownership envelope.
 

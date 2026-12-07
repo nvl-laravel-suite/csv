@@ -36,7 +36,8 @@ Reject unknown keys rather than forwarding request input wholesale.
 Analysis accepts no options currently; its dialect and encoding findings are recommendations.
 Select the input encoding, delimiter, headers, mapping, duplicate strategy and row limits deliberately.
 Default dialect uses comma, double-quote enclosure and empty escape for doubled quotes.
-Headers, empty-row skipping and value trimming default to enabled; strict row width defaults to disabled.
+Headers, empty-row skipping and import value trimming default to enabled; strict row width defaults to disabled. Exports never trim string cells.
+Duplicate enforcement supports only `skip` and `error`; other `CSVDuplicateStrategyEnum` values throw `CSVConfigurationException`.
 A supplied mapping selects output fields, so declare every field the handler needs.
 Use explicit null only where the operation permits it; omission selects the documented default or preserves fluent configuration.
 Results report counts and diagnostics; they do not replace host domain models.
@@ -47,7 +48,7 @@ Synchronous imports default to a transaction on the selected connection.
 A result containing failed rows rolls that import back; writes on another connection and external effects need host coordination.
 Streaming opens no encompassing transaction; each configured batch has its own transaction.
 Retained failure details are bounded to 1,000 while total counts remain complete.
-Duplicate tracking retains seen values and therefore grows with the number of distinct keys.
+Duplicate tracking retains seen values only after row/batch success and therefore grows with the number of distinct keys.
 Ordinary scalar values use keyed buckets; compound values retain strict comparisons.
 
 ## Output and workers

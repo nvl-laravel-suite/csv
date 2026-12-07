@@ -19,7 +19,6 @@ use Nvl\Csv\Enums\CSVDelimiterEnum;
 use Nvl\Csv\Enums\CSVDuplicateStrategyEnum;
 use Nvl\Csv\Enums\CSVEncodingEnum;
 use Nvl\Csv\Enums\CSVErrorLevelEnum;
-use Nvl\Csv\Enums\CSVProcessingModeEnum;
 use Nvl\Csv\Enums\CSVTypeEnum;
 use Nvl\Csv\Exceptions\CSVDispatchException;
 use Nvl\Csv\Exceptions\CSVValidationException;
@@ -182,6 +181,7 @@ final class CSVAsyncProcessor
             try {
                 $batch = $this->ownershipQueue->captureBatch(
                     Bus::batch($jobs)->name('CSV Processing: '.$work->workId)->allowFailures()
+                        ->withOption('nvl_csv', ['work_id' => $work->workId])
                         ->finally(CSVBatchCallbacks::cleanup($work))
                         ->onConnection(PackageOptions::queueConnection('csv'))
                         ->onQueue(PackageOptions::queueName('csv')),
@@ -222,7 +222,7 @@ final class CSVAsyncProcessor
      */
     public function getBatchStatus(string $batchId): array
     {
-        $batch = Bus::findBatch($batchId);
+        $batch = $this->findCsvBatch($batchId);
         if ($batch === null) {
             return ['status' => 'not_found'];
         }
@@ -234,13 +234,36 @@ final class CSVAsyncProcessor
 
     public function cancelBatch(string $batchId): bool
     {
-        $batch = Bus::findBatch($batchId);
+        $batch = $this->findCsvBatch($batchId);
         if ($batch === null) {
             return false;
         }
         $batch->cancel();
 
         return true;
+    }
+
+    /** Resolve only batches staged by this package, never arbitrary Laravel Bus batches. */
+    private function findCsvBatch(string $batchId): ?Batch
+    {
+        if ($batchId === '') {
+            return null;
+        }
+
+        $batch = Bus::findBatch($batchId);
+        if ($batch === null) {
+            return null;
+        }
+
+        $marker = $batch->options['nvl_csv'] ?? null;
+        if (! is_array($marker)
+            || ! is_string($marker['work_id'] ?? null)
+            || preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iD', $marker['work_id']) !== 1
+            || $batch->name !== 'CSV Processing: '.$marker['work_id']) {
+            return null;
+        }
+
+        return $batch;
     }
 
     /** @return list<ProcessCSVChunkJob> */
@@ -325,7 +348,7 @@ final class CSVAsyncProcessor
         if (($options['delimiter'] ?? null) instanceof CSVDelimiterEnum) {
             $options['delimiter'] = $options['delimiter']->getCharacter();
         }
-        foreach (['encoding' => CSVEncodingEnum::class, 'duplicate_strategy' => CSVDuplicateStrategyEnum::class, 'processing_mode' => CSVProcessingModeEnum::class] as $key => $enumClass) {
+        foreach (['encoding' => CSVEncodingEnum::class, 'duplicate_strategy' => CSVDuplicateStrategyEnum::class] as $key => $enumClass) {
             if (($options[$key] ?? null) instanceof $enumClass) {
                 $options[$key] = $options[$key]->value;
             }

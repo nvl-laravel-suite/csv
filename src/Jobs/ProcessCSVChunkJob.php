@@ -113,12 +113,12 @@ final class ProcessCSVChunkJob implements OwnershipQueuedJob, ShouldQueue
         if (! is_array($rows) || count($rows) !== $chunk['rows']) {
             throw new OwnershipViolation('CSV chunk row count is invalid.');
         }
+        if ($this->batch()?->cancelled()) {
+            return;
+        }
         $handler = $handlers->resolve($this->work->handlerAlias, $this->work->handlerVersion);
         // Staged rows are canonical: the producer already applied mappings, types and uniqueness.
         foreach ($rows as $row) {
-            if ($this->batch()?->cancelled()) {
-                return;
-            }
             if (! is_array($row) || ! is_int($row['row_number'] ?? null) || ! is_array($row['data'] ?? null)) {
                 throw new OwnershipViolation('CSV chunk row is invalid.');
             }

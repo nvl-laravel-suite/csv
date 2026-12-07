@@ -32,13 +32,13 @@ $result = app(CsvImporter::class)->import($path, [
 ], $handler);
 ```
 
-The source must have `id,name` headers. A mapping emits only mapped fields; adding a type alone also creates a mapping. Configure every retained column. `column_types` keys refer to source fields; `unique_fields` track the mapped value of their source fields. Duplicate comparisons preserve strict scalar types and compound identity/order. A rejected duplicate does not reserve the other unique values from that row.
+The source must have `id,name` headers. A mapping emits only mapped fields; adding a type alone also creates a mapping. Configure every retained column. `column_types` keys refer to source fields; `unique_fields` track the mapped value of their source fields. Duplicate comparisons preserve strict scalar types and compound identity/order. Only `skip` and `error` duplicate strategies are supported during import; other `CSVDuplicateStrategyEnum` cases throw `CSVConfigurationException`. A rejected duplicate or failed row/batch does not reserve unique values, so a later corrected row is processed.
 
-`analyze` currently accepts only an empty options array. `analyzeDisk($disk, $path)` uses Laravel storage; `quickAnalyze($path)` is a small preview. Analysis retains at most 100 sample rows and can estimate totals for large sources; inspect its `sample_size`, `max_analysis_rows` and `analyzed_rows` metadata rather than treating every count as a complete exact scan.
+`analyze` currently accepts only an empty options array. `analyzeDisk($disk, $path)` uses Laravel storage; `quickAnalyze($path)` is a small preview whose `delimiter` is the single-character delimiter ready for reuse in import, export, or `CSVConfiguration`. Analysis retains at most 100 sample rows and can estimate totals for large sources; inspect its `sample_size`, `max_analysis_rows` and `analyzed_rows` metadata rather than treating every count as a complete exact scan.
 
 Use `CSVTypeEnum::INSTANT` for offset-qualified timestamps (UTC RFC 3339 with microseconds); `DATETIME` is wall time. A mapping `format` is allowed only for date types and is parsed strictly; a contradictory weekday name is rejected. Input ending inside an unclosed quoted field throws `CSVParseException`. The importer's encoding comes from `CSVConfiguration::$encoding` (constructor, `configure()`, `encoding` option or `withEncoding()`; last call wins).
 
-Important import options are `delimiter`, `enclosure`, `escape`, `encoding`, `has_headers`, `skip_rows`, `limit_rows`, `skip_empty_rows`, `trim_values`, `strict_mode`, `validate_data`, `column_mapping`, `column_types`, `field_mappings`, `unique_fields`, `duplicate_strategy`, `transaction`, `connection`, `chunk_size`, `processing_mode`, `memory_limit` and `metadata`. Supply exact integers/booleans and native arrays, not JSON strings or comma-delimited shorthand. Defaults come from `CSVConfiguration` plus the fluent builder; prefer a fresh importer for each independent operation.
+Important import options are `delimiter`, `enclosure`, `escape`, `encoding`, `has_headers`, `skip_rows`, `limit_rows`, `skip_empty_rows`, `trim_values`, `strict_mode`, `validate_data`, `column_mapping`, `column_types`, `field_mappings`, `unique_fields`, `duplicate_strategy`, `transaction`, `connection`, `memory_limit` and `metadata` (`processing_mode` and `chunk_size` are not import options; use `stream()`, `batch($batchSize, ...)`, or `CSVAsyncProcessor::withChunkSize()`). Supply exact integers/booleans and native arrays, not JSON strings or comma-delimited shorthand. Defaults come from `CSVConfiguration` plus the fluent builder; prefer a fresh importer for each independent operation.
 
 `CSVFieldMapping::typed`, `simple` and `withTransformer` support richer local transformations and validation. A callback mapping is synchronous only. Null/default behavior belongs to each mapping's `required`, `nullable` and `defaultValue` contract; CSV does not infer domain defaults from a database schema.
 
@@ -98,7 +98,7 @@ $bytes = app(CsvExporter::class)->export([
 ]);
 ```
 
-The result is encoded CSV bytes, not a path or download response. Values and headings are escaped after conversion, including backed enums and Stringable values. `reject` throws for formula-like text; explicit `allow` delegates that trust decision to the host. Fields can be local closures, but provide headings when they cannot be inferred. The first row establishes inferred columns; later extra keys do not expand them.
+The result is encoded CSV bytes, not a path or download response. Exported string cells keep their leading and trailing whitespace. Values and headings are escaped after conversion, including backed enums and Stringable values. `reject` throws for formula-like text; explicit `allow` delegates that trust decision to the host. Fields can be local closures, but provide headings when they cannot be inferred. The first row establishes inferred columns; later extra keys do not expand them.
 
 `export` and the exporter's `withOptions` accept only these keys. Enum names below are in `Nvl\Csv\Enums`; export's `format` and `processing_mode` require enum instances, even though importer processing modes also accept exact backed strings.
 
@@ -166,7 +166,7 @@ $batch = app(CSVAsyncProcessor::class)
     ->processAsync();
 ```
 
-Alias/version registration is immutable; change version when the handler contract changes. Fluent queued mappings run on the producer; workers receive canonical mapped rows. A dispatch failure after delivery began throws `CSVDispatchException` and keeps the staged work for reconciliation. Chunk size accepts 1–100,000. Queued `encoding`, `processing_mode` and `duplicate_strategy` accept enum instances or exact backed strings; producer normalization makes manifests JSON safe. Delimiter and column-type enums normalize too. Arbitrary option objects, closures and callback-bearing mappings are refused.
+Alias/version registration is immutable; change version when the handler contract changes. Fluent queued mappings run on the producer; workers receive canonical mapped rows. A dispatch failure after delivery began throws `CSVDispatchException` and keeps the staged work for reconciliation. Chunk size accepts 1–100,000 via `withChunkSize()`. Queued `encoding` and `duplicate_strategy` accept enum instances or exact backed strings (`duplicate_strategy` supports only `skip` and `error`); producer normalization makes manifests JSON safe. Delimiter and column-type enums normalize too. Unused options (`processing_mode`, `chunk_size`), unsupported duplicate strategies, arbitrary option objects, closures and callback-bearing mappings are refused.
 
 The package has no configuration file to publish. For queued work, the host may create `config/nvl-csv.php` with its actual shared private disk and queue settings. This example assumes the host has provisioned `filesystems.disks.csv-work`:
 
@@ -186,7 +186,7 @@ Native Ownership envelopes are captured and re-admitted in workers when that opt
 
 Staged rows and manifests may contain PII. Define a host retention period for failed or cancelled imports. Retire only the reviewed canonical work directory on the configured private disk after cancelling/reconciling the import and draining active/retry deliveries, under the batch’s matching admitted owner/unowned boundary when Ownership is enabled. Successful batch cleanup is automatic; cancellation alone does not delete staging. There is no public CSV failed-work cleanup method or prune command: implement scoped storage retirement in the host, and preserve recoverable work until its retry/reconciliation window closes.
 
-`CSVAsyncProcessor::getBatchStatus($batchId)` returns a native status/count array or `['status' => 'not_found']`; `cancelBatch($batchId)` returns whether a batch was found and cancelled. The host authorizes monitoring/cancellation and uses the appropriate admitted Ownership context. Cancellation is not compensation for effects from already processed rows.
+`CSVAsyncProcessor::getBatchStatus($batchId)` returns a native status/count array or `['status' => 'not_found']`; `cancelBatch($batchId)` returns whether a CSV batch was found and cancelled. Both methods ignore unrelated Laravel Bus batches (returning `not_found` / `false` without cancelling them). Chunk jobs check batch cancellation once per chunk before processing rows. The host authorizes monitoring/cancellation and uses the appropriate admitted Ownership context. Cancellation is not compensation for effects from already processed rows.
 
 ## Failure and verification decisions
 
