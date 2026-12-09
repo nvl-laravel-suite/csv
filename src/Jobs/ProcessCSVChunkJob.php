@@ -13,19 +13,17 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
+use InvalidArgumentException;
 use Nvl\Csv\Services\CSVHandlerRegistry;
 use Nvl\Csv\Services\CSVWorkStore;
 use Nvl\Csv\ValueObjects\CSVWorkReference;
 use Nvl\Support\Config\PackageOptions;
 use Nvl\Support\Facades\PackageLog;
-use Nvl\Support\Ownership\Contracts\OwnershipQueuedJob;
-use Nvl\Support\Ownership\Exceptions\OwnershipViolation;
-use Nvl\Support\Ownership\ValueObjects\OwnershipJobEnvelope;
 use RuntimeException;
 use Throwable;
 
 /** A scalar reference to staged, sealed CSV work. The registered handler owns row side effects. */
-final class ProcessCSVChunkJob implements OwnershipQueuedJob, ShouldQueue
+final class ProcessCSVChunkJob implements ShouldQueue
 {
     use Batchable;
     use Dispatchable;
@@ -47,24 +45,18 @@ final class ProcessCSVChunkJob implements OwnershipQueuedJob, ShouldQueue
     private function __construct(
         public readonly CSVWorkReference $work,
         public readonly int $chunkIndex,
-        private readonly OwnershipJobEnvelope $ownership,
         private readonly string $manifestChecksum,
     ) {
-        if ($work->ownership->toArray() !== $ownership->toArray() || preg_match('/^[a-f0-9]{64}$/D', $manifestChecksum) !== 1 || $chunkIndex < 0) {
-            throw new OwnershipViolation('CSV job and work must share the exact captured boundary.');
+        if (preg_match('/^[a-f0-9]{64}$/D', $manifestChecksum) !== 1 || $chunkIndex < 0) {
+            throw new InvalidArgumentException('CSV chunk job requires a valid manifest checksum and non-negative chunk index.');
         }
         $this->onConnection(PackageOptions::queueConnection('csv'));
         $this->onQueue(PackageOptions::queueName('csv'));
     }
 
-    public static function fromOwnershipWork(CSVWorkReference $work, int $chunkIndex, OwnershipJobEnvelope $ownership, string $manifestChecksum): self
+    public static function fromWork(CSVWorkReference $work, int $chunkIndex, string $manifestChecksum): self
     {
-        return new self($work, $chunkIndex, $ownership, $manifestChecksum);
-    }
-
-    public function ownershipJobEnvelope(): OwnershipJobEnvelope
-    {
-        return $this->ownership;
+        return new self($work, $chunkIndex, $manifestChecksum);
     }
 
     /** Validate the manifest and chunk before resolving the host's registered handler. */
@@ -76,42 +68,42 @@ final class ProcessCSVChunkJob implements OwnershipQueuedJob, ShouldQueue
             throw new RuntimeException('The configured CSV lock store must support atomic locks.');
         }
         $key = 'nvl:csv:chunk:'.hash('sha256', json_encode([
-            $this->ownership->toArray(), $this->work->disk, $this->work->manifestPath, $this->chunkIndex,
+            $this->work->disk, $this->work->manifestPath, $this->chunkIndex,
         ], JSON_THROW_ON_ERROR));
         $store->lock($key, self::LockSeconds)->block(5, function () use ($workStore, $handlers): void {
             $this->processChunk($workStore, $handlers);
         });
     }
 
-    /** Re-admit captured work after acquiring its lock, including every replay and retry. */
+    /** Re-validate staged work after acquiring its lock, including every replay and retry. */
     private function processChunk(CSVWorkStore $workStore, CSVHandlerRegistry $handlers): void
     {
         $manifest = $workStore->read($this->work, $this->manifestChecksum);
         $chunks = $manifest['chunks'] ?? null;
         if (! is_array($chunks)) {
-            throw new OwnershipViolation('CSV work manifest shape is invalid.');
+            throw new RuntimeException('CSV work manifest shape is invalid.');
         }
         $chunk = $chunks[$this->chunkIndex] ?? null;
         $path = dirname($this->work->manifestPath).'/chunks/'.$this->chunkIndex.'.json';
         if (! is_array($chunk) || ($chunk['index'] ?? null) !== $this->chunkIndex || ($chunk['path'] ?? null) !== $path || ! is_string($chunk['sha256'] ?? null)) {
-            throw new OwnershipViolation('CSV chunk reference is invalid.');
+            throw new RuntimeException('CSV chunk reference is invalid.');
         }
         $done = $path.'.done';
         if (Storage::disk($this->work->disk)->exists($done)) {
             if (Storage::disk($this->work->disk)->get($done) !== $chunk['sha256']) {
-                throw new OwnershipViolation('CSV chunk completion seal is invalid.');
+                throw new RuntimeException('CSV chunk completion seal is invalid.');
             }
 
             return;
         }
         $raw = Storage::disk($this->work->disk)->get($path);
         if (! is_string($raw) || strlen($raw) > 8388608 || ! hash_equals($chunk['sha256'], hash('sha256', $raw))) {
-            throw new OwnershipViolation('CSV chunk content or checksum is invalid.');
+            throw new RuntimeException('CSV chunk content or checksum is invalid.');
         }
         // Staged cells may be decoded ARRAY values; accept every depth json_encode could stage.
         $rows = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         if (! is_array($rows) || count($rows) !== $chunk['rows']) {
-            throw new OwnershipViolation('CSV chunk row count is invalid.');
+            throw new RuntimeException('CSV chunk row count is invalid.');
         }
         if ($this->batch()?->cancelled()) {
             return;
@@ -120,12 +112,12 @@ final class ProcessCSVChunkJob implements OwnershipQueuedJob, ShouldQueue
         // Staged rows are canonical: the producer already applied mappings, types and uniqueness.
         foreach ($rows as $row) {
             if (! is_array($row) || ! is_int($row['row_number'] ?? null) || ! is_array($row['data'] ?? null)) {
-                throw new OwnershipViolation('CSV chunk row is invalid.');
+                throw new RuntimeException('CSV chunk row is invalid.');
             }
             $data = [];
             foreach ($row['data'] as $key => $value) {
                 if (! is_string($key)) {
-                    throw new OwnershipViolation('CSV row fields must be named.');
+                    throw new RuntimeException('CSV row fields must be named.');
                 }
                 $data[$key] = $value;
             }

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Nvl\Csv\Ownership;
+namespace Nvl\Csv\Support;
 
 use Closure;
 use Illuminate\Bus\Batch;
@@ -11,7 +11,7 @@ use Nvl\Csv\Services\CSVWorkStore;
 use Nvl\Csv\ValueObjects\CSVWorkReference;
 
 /**
- * Resolves native completion callbacks after the worker re-admits their captured boundary.
+ * Coordinates cleanup of temporary staged work after batch completion.
  *
  * @internal
  */
@@ -20,7 +20,9 @@ final class CSVBatchCallbacks
     /** @var array<string,bool> Work IDs whose producer dispatch is in progress, mapped to whether it completed inline. */
     private static array $dispatching = [];
 
-    /** Retain failed or cancelled chunks and remove only successfully completed temporary work.
+    /**
+     * Retain failed or cancelled chunks and remove only successfully completed temporary work.
+     *
      * @return Closure(Batch): void
      */
     public static function cleanup(CSVWorkReference $work): Closure

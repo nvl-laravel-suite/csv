@@ -58,16 +58,14 @@ Formula policy defaults to `escape`, including headings and converted Stringable
 Use `reject` for strict rejection or `allow` only when the host deliberately trusts the data.
 The byte-returning `export` must fit its final string in memory; disk-backed paths stream output.
 Queued work accepts an immutable registered handler alias/version, not consumer closures.
-Chunks and manifests are private, checksum protected and bound to captured native Ownership context.
+Chunks and manifests are private and checksum protected.
 A shared atomic cache lock serializes each captured chunk and rechecks admission before effects.
 Completion seals prevent completed-chunk replay; partial handler effects can repeat after failure or a crash.
 Make host effects idempotent and keep work available through the retry window.
 
 ## Host decisions and verification
 
-CSV has no actor policy seam; the host authorizes source access, destinations and handler effects.
-Ownership is optional; use admitted native context when enabled, never a legacy Tenancy bridge.
-Boot must remain possible with the optional Ownership library absent.
+CSV has no actor policy seam; the host authorizes source access, destinations and handler effects. Use Core's `SoftOwnership` helper in host handlers when enforcing record-level ownership.
 Use a shared private work disk, Laravel batch storage and a shared atomic `nvl-csv.locks.store` (Core/cache default inheritance applies).
 The job timeout is 300 seconds and lock lease is 360 seconds; set `retry_after` above the lease and restart old workers before rollout.
 Staging can contain PII. The host owns failed-work retention and storage retirement after retries/reconciliation; cancellation alone does not delete it.

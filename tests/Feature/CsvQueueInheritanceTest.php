@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Bus;
 use Nvl\Csv\Jobs\ProcessCSVChunkJob;
 use Nvl\Csv\Services\CSVAsyncProcessor;
 use Nvl\Csv\Services\CSVHandlerRegistry;
-use Nvl\Csv\Tests\Fixtures\OwnershipRowHandler;
+use Nvl\Csv\Tests\Fixtures\RecordingRowHandler;
 use Nvl\Support\Doctor\DoctorRegistry;
 use Nvl\Support\Providers\DoctorServiceProvider;
 
@@ -19,7 +19,7 @@ it('routes actual CSV batches through package Core or effective Laravel queue de
     ]);
     Bus::fake();
     $path = $this->temporaryCsv("id,name\n1,A\n");
-    app(CSVHandlerRegistry::class)->register('rows', OwnershipRowHandler::class);
+    app(CSVHandlerRegistry::class)->register('rows', RecordingRowHandler::class);
     app(CSVAsyncProcessor::class)->fromFile($path)->usingHandler('rows')->processAsync();
     Bus::assertBatched(static fn (PendingBatch $batch): bool => $batch->connection() === $connection
         && $batch->queue() === $queue

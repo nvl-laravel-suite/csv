@@ -8,12 +8,12 @@ use Nvl\Csv\Exceptions\CSVParseException;
 use Nvl\Csv\Exceptions\CSVValidationException;
 use Nvl\Csv\Services\CSVAsyncProcessor;
 use Nvl\Csv\Services\CSVHandlerRegistry;
-use Nvl\Csv\Tests\Fixtures\OwnershipRowHandler;
+use Nvl\Csv\Tests\Fixtures\RecordingRowHandler;
 
 beforeEach(function (): void {
     Storage::fake('local');
     Bus::fake();
-    app(CSVHandlerRegistry::class)->register('rows', OwnershipRowHandler::class);
+    app(CSVHandlerRegistry::class)->register('rows', RecordingRowHandler::class);
 });
 
 it('refuses to queue a source whose rows fail parsing instead of silently dropping them', function (): void {

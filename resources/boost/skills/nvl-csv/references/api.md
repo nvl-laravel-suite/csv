@@ -1161,7 +1161,7 @@ public function passes(array $row): bool
 
 ```text
 final class Nvl\Csv\Services\CSVAsyncProcessor
-public function __construct(Nvl\Csv\Services\CSVWorkStore $workStore, Illuminate\Bus\BatchRepository $batches, Nvl\Csv\Services\CSVHandlerRegistry $handlers, Nvl\Support\Ownership\Services\OwnershipContextResolver $ownership, Nvl\Support\Ownership\Contracts\OwnershipQueueContext $ownershipQueue): mixed
+public function __construct(Nvl\Csv\Services\CSVWorkStore $workStore, Illuminate\Bus\BatchRepository $batches, Nvl\Csv\Services\CSVHandlerRegistry $handlers): mixed
 public function cancelBatch(string $batchId): bool
 public function fromFile(string $path): self
 public function getBatchStatus(string $batchId): array

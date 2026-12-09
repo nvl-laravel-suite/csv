@@ -20,18 +20,15 @@ use Nvl\Csv\Enums\CSVDuplicateStrategyEnum;
 use Nvl\Csv\Enums\CSVEncodingEnum;
 use Nvl\Csv\Enums\CSVErrorLevelEnum;
 use Nvl\Csv\Enums\CSVTypeEnum;
+use Nvl\Csv\Exceptions\CSVConfigurationException;
 use Nvl\Csv\Exceptions\CSVDispatchException;
 use Nvl\Csv\Exceptions\CSVValidationException;
 use Nvl\Csv\Jobs\ProcessCSVChunkJob;
-use Nvl\Csv\Ownership\CSVBatchCallbacks;
+use Nvl\Csv\Support\CSVBatchCallbacks;
 use Nvl\Csv\ValueObjects\CSVFieldMapping;
 use Nvl\Csv\ValueObjects\CSVWorkReference;
 use Nvl\Support\Config\PackageOptions;
-use Nvl\Support\Ownership\Contracts\OwnershipQueueContext;
-use Nvl\Support\Ownership\Enums\OwnershipContextMode;
-use Nvl\Support\Ownership\Exceptions\OwnershipViolation;
-use Nvl\Support\Ownership\Services\OwnershipContextResolver;
-use Nvl\Support\Ownership\ValueObjects\OwnershipJobEnvelope;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -62,8 +59,6 @@ final class CSVAsyncProcessor
         private readonly CSVWorkStore $workStore,
         private readonly BatchRepository $batches,
         private readonly CSVHandlerRegistry $handlers,
-        private readonly OwnershipContextResolver $ownership,
-        private readonly OwnershipQueueContext $ownershipQueue,
     ) {}
 
     public static function make(): self
@@ -117,7 +112,7 @@ final class CSVAsyncProcessor
     {
         $mapping ??= CSVFieldMapping::simple($source, $target);
         if ($mapping->transformer !== null || $mapping->validators !== []) {
-            throw new OwnershipViolation('Queued CSV mappings cannot capture callbacks.');
+            throw new InvalidArgumentException('Queued CSV mappings cannot capture callbacks.');
         }
         $this->fieldMappings[$source] = $mapping;
 
@@ -127,27 +122,29 @@ final class CSVAsyncProcessor
     /** Closures are synchronous only; queued work must use an allowlisted class handler. */
     public function processRow(Closure $processor): never
     {
-        throw new OwnershipViolation('Queued CSV work requires a registered row handler.');
+        throw new InvalidArgumentException('Queued CSV work requires a registered row handler.');
     }
 
     public function onProgress(Closure $callback): never
     {
-        throw new OwnershipViolation('Queued CSV callbacks require a registered durable handler.');
+        throw new InvalidArgumentException('Queued CSV callbacks require a registered durable handler.');
     }
 
     public function onBatchComplete(Closure $callback): never
     {
-        throw new OwnershipViolation('Queued CSV callbacks require a registered durable handler.');
+        throw new InvalidArgumentException('Queued CSV callbacks require a registered durable handler.');
     }
 
     public function onComplete(Closure $callback): never
     {
-        throw new OwnershipViolation('Queued CSV callbacks require a registered durable handler.');
+        throw new InvalidArgumentException('Queued CSV callbacks require a registered durable handler.');
     }
 
     public function processAsync(): Batch
     {
-        if ($this->filePath === null || $this->handlerAlias === null || ! $this->handlers->has($this->handlerAlias, $this->handlerVersion)) {
+        $filePath = $this->filePath;
+        $handlerAlias = $this->handlerAlias;
+        if ($filePath === null || $handlerAlias === null || ! $this->handlers->has($handlerAlias, $this->handlerVersion)) {
             throw new InvalidArgumentException('CSV source and registered handler are required before enqueueing.');
         }
         $source = $this->options['connection'] ?? null;
@@ -163,53 +160,45 @@ final class CSVAsyncProcessor
             || ($queueDbConnection !== false && (is_string($queueDbConnection) || $queueDbConnection === null) && DB::connection($queueDbConnection)->transactionLevel() !== 0)) {
             throw new DomainException('Queued CSV production must start outside existing source and batch database transactions.');
         }
-        $snapshot = $this->ownership->current()->snapshot();
-        $envelope = $snapshot->mode === OwnershipContextMode::Unresolved
-            ? $this->ownershipQueue->captureUnowned()
-            : OwnershipJobEnvelope::fromSnapshot($snapshot);
 
-        return $this->ownershipQueue->run($envelope, function () use ($envelope): Batch {
-            $disk = config('nvl-csv.work.disk', 'local');
-            if (! is_string($disk) || $disk === '') {
-                throw new OwnershipViolation('CSV work requires a configured private disk.');
-            }
-            $work = CSVWorkReference::forOwnership((string) Str::uuid(), $envelope, $disk, $this->handlerAlias ?? throw new OwnershipViolation, $this->handlerVersion);
-            $jobs = $this->stage($work, $envelope);
-            foreach ($jobs as $job) {
-                $job->afterCommit();
-            }
+        $disk = config('nvl-csv.work.disk', 'local');
+        if (! is_string($disk) || $disk === '') {
+            throw new CSVConfigurationException('CSV work requires a configured private disk.');
+        }
+        $work = CSVWorkReference::create((string) Str::uuid(), $disk, $handlerAlias, $this->handlerVersion);
+        $jobs = $this->stage($work, $filePath);
+        foreach ($jobs as $job) {
+            $job->afterCommit();
+        }
+        try {
+            $batch = Bus::batch($jobs)->name('CSV Processing: '.$work->workId)->allowFailures()
+                ->withOption('nvl_csv', ['work_id' => $work->workId])
+                ->finally(CSVBatchCallbacks::cleanup($work))
+                ->onConnection(PackageOptions::queueConnection('csv'))
+                ->onQueue(PackageOptions::queueName('csv'));
+        } catch (Throwable $error) {
+            $this->workStore->delete($work);
+            throw $error;
+        }
+
+        // Once dispatch begins, a handler may already have run (for example on the sync queue).
+        CSVBatchCallbacks::beginDispatch($work);
+        try {
+            $dispatched = $batch->dispatch();
+        } catch (Throwable $error) {
+            CSVBatchCallbacks::endDispatch($work);
+            throw CSVDispatchException::afterDeliveryBegan($work, $error);
+        }
+        if (CSVBatchCallbacks::endDispatch($work)) {
+            // Every row is applied; a cleanup failure must not invite a retry that applies them again.
             try {
-                $batch = $this->ownershipQueue->captureBatch(
-                    Bus::batch($jobs)->name('CSV Processing: '.$work->workId)->allowFailures()
-                        ->withOption('nvl_csv', ['work_id' => $work->workId])
-                        ->finally(CSVBatchCallbacks::cleanup($work))
-                        ->onConnection(PackageOptions::queueConnection('csv'))
-                        ->onQueue(PackageOptions::queueName('csv')),
-                );
-            } catch (Throwable $error) {
                 $this->workStore->delete($work);
-                throw $error;
-            }
-
-            // Once dispatch begins, a handler may already have run (for example on the sync queue).
-            CSVBatchCallbacks::beginDispatch($work);
-            try {
-                $dispatched = $batch->dispatch();
             } catch (Throwable $error) {
-                CSVBatchCallbacks::endDispatch($work);
-                throw CSVDispatchException::afterDeliveryBegan($work, $error);
+                report($error);
             }
-            if (CSVBatchCallbacks::endDispatch($work)) {
-                // Every row is applied; a cleanup failure must not invite a retry that applies them again.
-                try {
-                    $this->workStore->delete($work);
-                } catch (Throwable $error) {
-                    report($error);
-                }
-            }
+        }
 
-            return $dispatched;
-        });
+        return $dispatched;
     }
 
     /**
@@ -267,12 +256,12 @@ final class CSVAsyncProcessor
     }
 
     /** @return list<ProcessCSVChunkJob> */
-    private function stage(CSVWorkReference $work, OwnershipJobEnvelope $envelope): array
+    private function stage(CSVWorkReference $work, string $filePath): array
     {
         $options = $this->options;
         $mappings = array_map(static fn (CSVFieldMapping $mapping): array => $mapping->toArray(), $this->fieldMappings);
         json_encode(['options' => $options, 'mappings' => $mappings], JSON_THROW_ON_ERROR);
-        $importer = (new CsvImporter)->withOptions($options)->fromFile($this->filePath ?? throw new OwnershipViolation)
+        $importer = (new CsvImporter)->withOptions($options)->fromFile($filePath)
             ->mapFields($this->fieldMappings)
             ->stopOnError()->withErrorThreshold(CSVErrorLevelEnum::WARNING);
         $chunks = [];
@@ -284,7 +273,7 @@ final class CSVAsyncProcessor
             foreach ($importer->stream() as $rowNumber => $row) {
                 $encoded = json_encode(['row_number' => $rowNumber, 'data' => $row], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
                 if (strlen($encoded) + 2 > self::ChunkBytes) {
-                    throw new OwnershipViolation('CSV row exceeds the private storage bound and cannot be staged.');
+                    throw new CSVValidationException('CSV row exceeds the private storage bound and cannot be staged.');
                 }
                 if ($buffer !== [] && $bufferBytes + 1 + strlen($encoded) > self::ChunkBytes) {
                     $chunks[] = $this->writeChunk($work, $index++, $buffer);
@@ -311,7 +300,7 @@ final class CSVAsyncProcessor
             throw $error;
         }
 
-        return array_map(static fn (array $chunk): ProcessCSVChunkJob => ProcessCSVChunkJob::fromOwnershipWork($work, $chunk['index'], $envelope, $checksum), $chunks);
+        return array_map(static fn (array $chunk): ProcessCSVChunkJob => ProcessCSVChunkJob::fromWork($work, $chunk['index'], $checksum), $chunks);
     }
 
     /** @param list<string> $rows JSON-encoded staged rows
@@ -322,7 +311,7 @@ final class CSVAsyncProcessor
         $path = dirname($work->manifestPath).'/chunks/'.$index.'.json';
         $payload = '['.implode(',', $rows).']';
         if (strlen($payload) > self::ChunkBytes || ! Storage::disk($work->disk)->put($path, $payload, ['visibility' => 'private'])) {
-            throw new OwnershipViolation('CSV chunk exceeds the private storage bound or cannot be staged.');
+            throw new RuntimeException('CSV chunk exceeds the private storage bound or cannot be staged.');
         }
 
         return ['index' => $index, 'path' => $path, 'sha256' => hash('sha256', $payload), 'rows' => count($rows)];
@@ -331,7 +320,7 @@ final class CSVAsyncProcessor
     private function assertJsonOptions(mixed $value, int $depth = 0): void
     {
         if ($depth > 32 || (! is_null($value) && ! is_scalar($value) && ! is_array($value))) {
-            throw new OwnershipViolation('Queued CSV options accept bounded JSON values only.');
+            throw new InvalidArgumentException('Queued CSV options accept bounded JSON values only.');
         }
         if (is_array($value)) {
             foreach ($value as $item) {

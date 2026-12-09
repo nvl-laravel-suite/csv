@@ -13,7 +13,6 @@ use Nvl\Csv\Services\CSVAsyncProcessor;
 use Nvl\Csv\Services\CsvExporter;
 use Nvl\Csv\Services\CSVHandlerRegistry;
 use Nvl\Csv\Services\CsvImporter;
-use Nvl\Support\Tenancy\Contracts\TenantContext;
 
 it('publishes the native CSV service signatures', function (): void {
     foreach ([
@@ -27,11 +26,10 @@ it('publishes the native CSV service signatures', function (): void {
     }
 });
 
-it('resolves each native workflow without Data or Tenancy bindings', function (): void {
+it('resolves each native workflow service cleanly', function (): void {
     foreach ([CsvAnalyzer::class, CsvImporter::class, CsvExporter::class, CSVAsyncProcessor::class, CSVHandlerRegistry::class] as $service) {
         expect($this->app->make($service))->toBeInstanceOf($service);
     }
-    expect($this->app->bound(TenantContext::class))->toBeFalse();
 });
 
 it('preserves early host class bindings in a second native application', function (): void {

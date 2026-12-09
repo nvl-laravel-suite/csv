@@ -43,5 +43,5 @@ it('logs a retryable handler failure without private row content', function (): 
     expect($records)->toHaveCount(1)
         ->and($records[0][1])->toBe('nvl.csv.chunk.failed')
         ->and(json_encode($records, JSON_THROW_ON_ERROR))->not->toContain('first@private.test')
-        ->and(Storage::disk('local')->allFiles('ownership'))->not->toBe([]);
+        ->and(Storage::disk('local')->allFiles('nvl-csv'))->not->toBe([]);
 });

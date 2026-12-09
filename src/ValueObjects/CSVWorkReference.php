@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Nvl\Csv\ValueObjects;
 
-use Nvl\Support\Ownership\ValueObjects\OwnershipJobEnvelope;
-
-/** Scalar-only identity for one captured CSV work manifest. */
+/** Scalar-only identity for one staged CSV work manifest. */
 final readonly class CSVWorkReference
 {
     public function __construct(
@@ -15,20 +13,17 @@ final readonly class CSVWorkReference
         public string $manifestPath,
         public string $handlerAlias,
         public int $handlerVersion,
-        public OwnershipJobEnvelope $ownership,
     ) {}
 
-    /** Create an opaque private path bound to the complete producer boundary. */
-    public static function forOwnership(string $workId, OwnershipJobEnvelope $ownership, string $disk, string $handlerAlias, int $handlerVersion): self
+    /** Create a canonical private staging reference for one queued CSV batch. */
+    public static function create(string $workId, string $disk, string $handlerAlias, int $handlerVersion): self
     {
-        return new self($workId, $disk, self::ownershipPath($workId, $ownership), $handlerAlias, $handlerVersion, $ownership);
+        return new self($workId, $disk, self::manifestPath($workId), $handlerAlias, $handlerVersion);
     }
 
-    /** Derive a canonical path without using request-supplied owner IDs or model names. */
-    public static function ownershipPath(string $workId, OwnershipJobEnvelope $ownership): string
+    /** Derive the canonical staging path for a work manifest. */
+    public static function manifestPath(string $workId): string
     {
-        $partition = hash('sha256', json_encode($ownership->toArray(), JSON_THROW_ON_ERROR));
-
-        return 'ownership/'.$partition.'/csv/'.$workId.'/manifest.json';
+        return 'nvl-csv/'.$workId.'/manifest.json';
     }
 }

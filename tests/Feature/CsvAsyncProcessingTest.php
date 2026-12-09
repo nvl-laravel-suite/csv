@@ -19,34 +19,33 @@ use Nvl\Csv\Jobs\ProcessCSVChunkJob;
 use Nvl\Csv\Services\CSVAsyncProcessor;
 use Nvl\Csv\Services\CSVHandlerRegistry;
 use Nvl\Csv\Services\CSVWorkStore;
-use Nvl\Csv\Tests\Fixtures\OwnershipRowHandler;
+use Nvl\Csv\Tests\Fixtures\RecordingRowHandler;
 use Nvl\Csv\ValueObjects\CSVFieldMapping;
-use Nvl\Support\Ownership\Exceptions\OwnershipViolation;
 
 beforeEach(function (): void {
     Storage::fake('local');
-    app(CSVHandlerRegistry::class)->register('rows', OwnershipRowHandler::class);
+    app(CSVHandlerRegistry::class)->register('rows', RecordingRowHandler::class);
 });
 
 it('rejects callback-bearing mappings before they enter a queued payload', function (): void {
     $mapping = CSVFieldMapping::withTransformer('name', 'display_name', fn (mixed $value): string => strtoupper((string) $value));
     expect(fn () => serialize($mapping))->toThrow(InvalidArgumentException::class, 'cannot be serialized')
         ->and(fn () => app(CSVAsyncProcessor::class)->mapField('name', 'display_name', $mapping))
-        ->toThrow(OwnershipViolation::class);
+        ->toThrow(InvalidArgumentException::class);
 });
 
 it('rejects unregistered handlers and arbitrary queued callbacks before staging', function (): void {
     $path = $this->temporaryCsv("name\nJane\n");
     expect(fn () => app(CSVAsyncProcessor::class)->usingHandler('missing'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => app(CSVAsyncProcessor::class)->processRow(static function (): void {}))
-        ->toThrow(OwnershipViolation::class)
+        ->toThrow(InvalidArgumentException::class)
         ->and(Storage::disk('local')->allFiles())->toBe([]);
 });
 
 it('rejects non JSON queued options at configuration', function (): void {
     expect(fn () => app(CSVAsyncProcessor::class)->withOptions([
         'metadata' => ['callback' => static fn (): null => null],
-    ]))->toThrow(OwnershipViolation::class)
+    ]))->toThrow(InvalidArgumentException::class)
         ->and(Storage::disk('local')->allFiles())->toBe([]);
 });
 
@@ -68,7 +67,7 @@ it('stages a nondefault encoded source with canonical JSON enum option values', 
         'duplicate_strategy' => CSVDuplicateStrategyEnum::SKIP,
     ])->usingHandler('rows')->processAsync();
 
-    $manifestPath = collect(Storage::disk('local')->allFiles('ownership'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
+    $manifestPath = collect(Storage::disk('local')->allFiles('nvl-csv'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
     $manifest = Storage::disk('local')->json($manifestPath);
     $chunk = Storage::disk('local')->json($manifest['manifest']['chunks'][0]['path']);
 
@@ -111,7 +110,7 @@ it('applies a scalar duplicate skip policy to queued chunk data', function (): v
         'duplicate_strategy' => 'skip',
     ])->usingHandler('rows')->processAsync();
 
-    $manifestPath = collect(Storage::disk('local')->allFiles('ownership'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
+    $manifestPath = collect(Storage::disk('local')->allFiles('nvl-csv'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
     $manifest = Storage::disk('local')->json($manifestPath);
     $chunk = Storage::disk('local')->json($manifest['manifest']['chunks'][0]['path']);
 
@@ -125,7 +124,7 @@ it('stages bounded chunks instead of embedding source rows in jobs', function ()
     $batch = app(CSVAsyncProcessor::class)->fromFile($path)->withChunkSize(2)->usingHandler('rows')->processAsync();
 
     expect($batch->totalJobs)->toBe(2)
-        ->and(Storage::disk('local')->allFiles('ownership'))->toHaveCount(3);
+        ->and(Storage::disk('local')->allFiles('nvl-csv'))->toHaveCount(3);
     Bus::assertBatched(function (PendingBatch $pending): bool {
         expect($pending->jobs)->toHaveCount(2);
         foreach ($pending->jobs as $job) {
@@ -174,7 +173,7 @@ it('enforces fluent mapping uniqueness across queued chunks', function (): void 
     Bus::assertNothingDispatched();
 
     $queue('skip')->processAsync();
-    $manifestPath = collect(Storage::disk('local')->allFiles('ownership'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
+    $manifestPath = collect(Storage::disk('local')->allFiles('nvl-csv'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
     $manifest = Storage::disk('local')->json($manifestPath);
     $rows = collect($manifest['manifest']['chunks'])->flatMap(static fn (array $chunk): array => Storage::disk('local')->json($chunk['path']))->all();
 
@@ -191,7 +190,7 @@ it('splits queued chunks by encoded byte budget', function (): void {
     $path = $this->temporaryCsv("id,payload\n1,{$payload}\n2,{$payload}\n3,{$payload}\n");
 
     $batch = app(CSVAsyncProcessor::class)->fromFile($path)->usingHandler('rows')->processAsync();
-    $manifestPath = collect(Storage::disk('local')->allFiles('ownership'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
+    $manifestPath = collect(Storage::disk('local')->allFiles('nvl-csv'))->first(static fn (string $file): bool => str_ends_with($file, '/manifest.json'));
     $chunks = Storage::disk('local')->json($manifestPath)['manifest']['chunks'];
 
     expect($batch->totalJobs)->toBe(2)
@@ -239,7 +238,7 @@ it('refuses to inspect or cancel non-CSV batches', function (): void {
 it('checks batch cancellation once per chunk instead of querying job_batches per row', function (): void {
     Schema::dropIfExists('jobs');
     Schema::dropIfExists('job_batches');
-    Schema::dropIfExists('ownership_queue_probes');
+    Schema::dropIfExists('csv_queue_probes');
     Schema::create('jobs', function (Blueprint $table): void {
         $table->bigIncrements('id');
         $table->string('queue')->index();
@@ -261,10 +260,9 @@ it('checks batch cancellation once per chunk instead of querying job_batches per
         $table->integer('created_at');
         $table->integer('finished_at')->nullable();
     });
-    Schema::create('ownership_queue_probes', function (Blueprint $table): void {
+    Schema::create('csv_queue_probes', function (Blueprint $table): void {
         $table->id();
         $table->string('stage');
-        $table->string('owner');
         $table->string('label');
     });
 
@@ -307,11 +305,11 @@ it('checks batch cancellation once per chunk instead of querying job_batches per
 
         $job->handle(app(CSVWorkStore::class), app(CSVHandlerRegistry::class));
 
-        expect(DB::table('ownership_queue_probes')->where('stage', 'csv-row')->count())->toBe(25)
+        expect(DB::table('csv_queue_probes')->where('stage', 'csv-row')->count())->toBe(25)
             ->and($batchQueries)->toBe(1);
     } finally {
         Schema::dropIfExists('jobs');
         Schema::dropIfExists('job_batches');
-        Schema::dropIfExists('ownership_queue_probes');
+        Schema::dropIfExists('csv_queue_probes');
     }
 });
