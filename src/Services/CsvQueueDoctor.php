@@ -89,7 +89,7 @@ final readonly class CsvQueueDoctor
 
         $minimum = max(ProcessCSVChunkJob::TimeoutSeconds, ProcessCSVChunkJob::LockSeconds);
         $retryAfter = $this->config->get("queue.connections.{$connection}.retry_after");
-        if ($driver === 'sqs' || ($retryAfter === null && ! in_array($driver, ['database', 'redis', 'beanstalkd'], true))) {
+        if ($driver === 'sqs' || ($retryAfter === null && ! in_array($driver, ['database', 'monitored-database', 'redis', 'beanstalkd'], true))) {
             return new DoctorCheck($key, 'warning', false, "Verify the broker visibility timeout for CSV queue [{$connection}] exceeds {$minimum} seconds.");
         }
         if (filter_var($retryAfter, FILTER_VALIDATE_INT, ['options' => ['min_range' => $minimum + 1]]) === false || is_bool($retryAfter)) {

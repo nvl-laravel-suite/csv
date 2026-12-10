@@ -152,7 +152,7 @@ final class CSVAsyncProcessor
             throw new InvalidArgumentException('CSV source connection must be a configured connection name.');
         }
         $queueConnectionName = PackageOptions::queueConnection('csv');
-        $queueDbConnection = config("queue.connections.{$queueConnectionName}.driver") === 'database'
+        $queueDbConnection = in_array(config("queue.connections.{$queueConnectionName}.driver"), ['database', 'monitored-database'], true)
             ? config("queue.connections.{$queueConnectionName}.connection")
             : false;
         if (DB::connection($source)->transactionLevel() !== 0

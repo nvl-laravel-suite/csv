@@ -63,4 +63,13 @@ it('reports the effective staging disk, shared lock capability and queue retry t
     config(['nvl-csv.work.disk' => 'new_staging', 'filesystems.disks.new_staging' => ['driver' => 'local', 'root' => $unusedRoot]]);
     expect($checks()['work.disk'])->toMatchArray(['result' => 'pass'])
         ->and(is_dir($unusedRoot))->toBeFalse();
+
+    config([
+        'queue.connections.database.driver' => 'monitored-database',
+        'queue.connections.database.retry_after' => null,
+    ]);
+    expect($checks()['queue.retry_after'])->toMatchArray(['severity' => 'error', 'result' => 'fail']);
+
+    config(['queue.connections.database.retry_after' => 361]);
+    expect($checks()['queue.retry_after'])->toMatchArray(['result' => 'pass']);
 });
