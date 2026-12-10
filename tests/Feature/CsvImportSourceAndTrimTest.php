@@ -143,3 +143,11 @@ it('keeps reading closed multiline quoted fields', function (): void {
         2 => ['id' => '2', 'name' => 'Bob "B"'],
     ]);
 });
+
+it('rejects a directory path on a Laravel disk in fromDisk', function (): void {
+    Storage::fake('imports');
+    Storage::disk('imports')->makeDirectory('incoming');
+
+    expect(fn () => CsvImporter::make()->fromDisk('imports', 'incoming'))
+        ->toThrow(CSVFileNotFoundException::class);
+});

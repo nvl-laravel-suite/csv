@@ -1,6 +1,11 @@
-# Upgrading NVL CSV to Light
+# Upgrading NVL CSV
 
-Upgrade CSV and its selected NVL dependency closure together to the native `^7.0` line. The Laravel floor is 13 and PHP floor is 8.4. Install Laravel Testbench `^11.0` for host package tests.
+## 8.0.0
+
+Upgrade CSV and its selected NVL dependency closure together to the native `^8.0` line (`nvl/core:^8.0`). The Laravel floor is 13 and PHP floor is 8.4. Install Laravel Testbench `^11.0` for host package tests.
+
+- `nvl/ownership` integration and ownership envelopes on `CSVWorkReference` have been removed; enforce host authorization and record ownership inside your registered `CSVRowHandler` implementations (using Core's optional `SoftOwnership` helper where needed).
+- `CsvImporter::fromDisk()` now uses `Storage::disk($disk)->fileExists($path)` (matching `CsvAnalyzer::analyzeDisk()`), rejecting disk directories cleanly with `CSVFileNotFoundException`.
 
 ## Replace the runtime API
 
@@ -18,11 +23,11 @@ Move the body of a former `processRow()` closure into the registered handler's `
 
 For queued options, pass enum instances or their exact backed strings for `encoding` and `duplicate_strategy` (only `skip` and `error` are supported). The manifest stores the backed strings. `CSVDelimiterEnum` normalizes to its delimiter character; `column_types` enum values normalize to backed strings. `processing_mode` and `chunk_size` are not import options (use `withChunkSize()` on `CSVAsyncProcessor`). Other objects remain unsupported. Invalid enum strings fail before staging.
 
-Configure a shared private work disk, Laravel's queue batch repository, and workers with `retry_after` above the 360 second chunk lock lease (the job timeout is 300 seconds). Native Ownership captures and re-admits worker context; the retired `TenantContext`, `TenantRunner`, and legacy work-store fallback are removed. A null owner context is never an authority grant. The optional `nvl/ownership` integration must be configured explicitly. `CSVWorkReference` now carries a native Ownership envelope.
+Configure a shared private work disk, Laravel's queue batch repository, and workers with `retry_after` above the 360 second chunk lock lease (the job timeout is 300 seconds). The retired `TenantContext`, `TenantRunner`, and legacy work-store fallback are removed.
 
-Configure `nvl-csv.locks.store` to an atomic cache shared by every worker; omission inherits Core then Laravel's cache store. Chunk jobs recheck current admission inside that lock. Its 360-second lease exceeds the 300-second job timeout, so set `retry_after` above 360 seconds and restart old workers before accepting new deliveries. Mapping validation now raises `CSVValidationException` with row/field diagnostics instead of an ownership violation.
+Configure `nvl-csv.locks.store` to an atomic cache shared by every worker; omission inherits Core then Laravel's cache store. Its 360-second lease exceeds the 300-second job timeout, so set `retry_after` above 360 seconds and restart old workers before accepting new deliveries. Mapping validation raises `CSVValidationException` with row/field diagnostics.
 
-Failed/cancelled private staging can contain PII and remains available for recovery. Define host retention and scoped storage retirement after reconciliation and after all active/retry deliveries have drained, under the batch’s matching admitted owner/unowned boundary. Cancelling a batch does not itself delete staging; no public failed-work cleanup method or prune command is provided.
+Failed/cancelled private staging can contain PII and remains available for recovery. Define host retention and scoped storage retirement after reconciliation and after all active/retry deliveries have drained. Cancelling a batch does not itself delete staging; no public failed-work cleanup method or prune command is provided.
 
 CSV chunk checksums and completion seals protect staged work and suppress replay after a complete chunk. A retry after a partial handler failure can repeat prior row side effects. Use application idempotency keys or transactions appropriate to the handler's target system. Do not infer exactly-once external effects from the queue batch status.
 
@@ -52,4 +57,4 @@ CSV chunk checksums and completion seals protect staged work and suppress replay
 
 ## Operational checks
 
-Port host tests to native arrays, registered handlers, and the selected database connection. Verify quoted fields, encodings, malformed rows, duplicate policy, rollback, formula handling, ownership admission, manifest tampering, cancellation, and retries. Restart queue workers after the new handler registry is deployed. See the [README](README.md) for current examples.
+Port host tests to native arrays, registered handlers, and the selected database connection. Verify quoted fields, encodings, malformed rows, duplicate policy, rollback, formula handling, manifest tampering, cancellation, and retries. Restart queue workers after the new handler registry is deployed. See the [README](README.md) for current examples.

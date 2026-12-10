@@ -160,7 +160,7 @@ it('supports headerless CSV files and normalizes uneven rows', function (): void
 it('preserves the first headerless row on non-seekable disk streams', function (): void {
     $contents = "\xFF\xFE".mb_convert_encoding("Иван,София\nМария,Пловдив\n", 'UTF-16LE', 'UTF-8');
     $disk = Mockery::mock(FilesystemAdapter::class);
-    $disk->shouldReceive('exists')->with('people.csv')->andReturnTrue();
+    $disk->shouldReceive('fileExists')->with('people.csv')->andReturnTrue();
     $disk->shouldReceive('readStream')->with('people.csv')->andReturnUsing(function () use ($contents) {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         if ($pair === false) {

@@ -397,7 +397,7 @@ final class CsvImporter
     {
         $diskInstance = Storage::disk($disk);
 
-        if (! $diskInstance->exists($path)) {
+        if (! $diskInstance->fileExists($path)) {
             throw CSVFileNotFoundException::fileNotFoundOnDisk($disk, $path);
         }
 
